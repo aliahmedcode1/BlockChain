@@ -1,0 +1,16 @@
+# Build artifacts
+cache/
+out/
+
+# Foundry broadcast logs (keep dry-run / local out)
+!/broadcast
+/broadcast/*/31337/
+/broadcast/**/dry-run/
+
+# Docs
+docs/
+
+# Env files
+.env
+.env.*
+!.env.example

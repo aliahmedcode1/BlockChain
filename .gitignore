@@ -1,6 +1,7 @@
 # Build artifacts
 cache/
 out/
+broadcast/
 
 # Foundry broadcast logs (keep dry-run / local out)
 !/broadcast

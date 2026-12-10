@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-// Learning mock: asal project mein ye WETH aur WBTC honge
 contract MockERC20 {
     string public name;
     string public symbol;

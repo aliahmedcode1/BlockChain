@@ -3,7 +3,8 @@ pragma solidity ^0.8.20;
 
 import {DecentralizedStableCoin} from "../src/DecentralizedStableCoin.sol";
 import {DSCEngine} from "../src/DSCEngine.sol";
-import {MockERC20} from "../src/MockERC20.sol";
+import {MockERC20} from "./mocks/MockERC20.sol";
+import {MockV3Aggregator} from "./mocks/MockV3Aggregator.sol";
 
 interface VmDsc {
     function prank(address msgSender) external;
@@ -19,98 +20,120 @@ contract DSCEngineTest {
     DSCEngine engine;
     MockERC20 weth;
     MockERC20 wbtc;
+    MockV3Aggregator ethUsdPriceFeed;
+    MockV3Aggregator btcUsdPriceFeed;
 
     address user = address(0xA11CE);
     address liquidator = address(0xB0B);
 
-    uint256 constant ETH_PRICE = 2000e18; // $2,000
-    uint256 constant BTC_PRICE = 40000e18; // $40,000
+    uint256 constant AMOUNT_COLLATERAL = 10 ether;
+    uint256 constant STARTING_ERC20_BALANCE = 10 ether;
 
     function setUp() public {
+        ethUsdPriceFeed = new MockV3Aggregator(8, 2000e8);
+        btcUsdPriceFeed = new MockV3Aggregator(8, 1000e8);
         weth = new MockERC20("Wrapped Ether", "WETH");
-        wbtc = new MockERC20("Wrapped BTC", "WBTC");
+        wbtc = new MockERC20("Wrapped Bitcoin", "WBTC");
+
+        address[] memory tokenAddresses = new address[](2);
+        address[] memory priceFeedAddresses = new address[](2);
+        tokenAddresses[0] = address(weth);
+        tokenAddresses[1] = address(wbtc);
+        priceFeedAddresses[0] = address(ethUsdPriceFeed);
+        priceFeedAddresses[1] = address(btcUsdPriceFeed);
+
         dsc = new DecentralizedStableCoin();
-
-        address[] memory tokens = new address[](2);
-        tokens[0] = address(weth);
-        tokens[1] = address(wbtc);
-        uint256[] memory prices = new uint256[](2);
-        prices[0] = ETH_PRICE;
-        prices[1] = BTC_PRICE;
-
-        engine = new DSCEngine(tokens, prices, address(dsc));
+        engine = new DSCEngine(tokenAddresses, priceFeedAddresses, address(dsc));
         dsc.transferOwnership(address(engine));
 
-        weth.mint(user, 10 ether);
-        weth.mint(liquidator, 10 ether);
+        weth.mint(user, STARTING_ERC20_BALANCE);
+        weth.mint(liquidator, STARTING_ERC20_BALANCE);
     }
 
     function testGetUsdValue() public view {
-        // 1 WETH at $2,000 = $2,000
-        require(engine.getUsdValue(address(weth), 1 ether) == 2000e18, "usd value");
-        // $2,000 mein 1 WETH aata hai
-        require(engine.getTokenAmountFromUsd(address(weth), 2000e18) == 1 ether, "token amount");
+        uint256 ethAmount = 15e18;
+        uint256 expectedUsd = 30000e18;
+        uint256 actualUsd = engine.getUsdValue(address(weth), ethAmount);
+        require(actualUsd == expectedUsd, "usd value");
     }
 
-    function testDepositAndMint() public {
+    function testGetTokenAmountFromUsd() public view {
+        uint256 usdAmount = 100 ether;
+        uint256 expectedWeth = 0.05 ether;
+        uint256 actualWeth = engine.getTokenAmountFromUsd(address(weth), usdAmount);
+        require(actualWeth == expectedWeth, "token amount");
+    }
+
+    function testRevertsIfCollateralZero() public {
         vm.startPrank(user);
-        weth.approve(address(engine), 2 ether);
-        engine.depositCollateralAndMintDsc(address(weth), 2 ether, 500e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        vm.expectRevert(abi.encodeWithSelector(DSCEngine.DSCEngine__NeedsMoreThanZero.selector));
+        engine.depositCollateral(address(weth), 0);
+        vm.stopPrank();
+    }
+
+    function testDepositCollateralAndMintDsc() public {
+        vm.startPrank(user);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateralAndMintDsc(address(weth), AMOUNT_COLLATERAL, 100 ether);
         vm.stopPrank();
 
-        require(dsc.balanceOf(user) == 500e18, "dsc balance");
-        // Collateral $4,000, debt 500, health factor = 4000 x 50% / 500 = 4
-        require(engine.getHealthFactor(user) == 4e18, "health factor 4");
+        require(dsc.balanceOf(user) == 100 ether, "dsc balance");
+        (uint256 totalDscMinted, uint256 collateralValueInUsd) = engine.getAccountInformation(user);
+        require(totalDscMinted == 100 ether, "debt");
+        require(collateralValueInUsd == 20000 ether, "collateral usd");
+        require(engine.getHealthFactor(user) == 100 ether, "health factor");
     }
 
     function testCannotMintTooMuch() public {
         vm.startPrank(user);
-        weth.approve(address(engine), 1 ether);
-        engine.depositCollateral(address(weth), 1 ether);
-        // $2,000 collateral par max 1,000 DSC, 1,500 mangna fail hoga
-        vm.expectRevert(bytes("health factor broken"));
-        engine.mintDsc(1500e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateral(address(weth), AMOUNT_COLLATERAL);
+        vm.expectRevert(
+            abi.encodeWithSelector(DSCEngine.DSCEngine__BreaksHealthFactor.selector, 909090909090909090)
+        );
+        engine.mintDsc(11000 ether);
         vm.stopPrank();
     }
 
-    function testBurnAndRedeem() public {
+    function testBurnDscAndRedeemCollateral() public {
         vm.startPrank(user);
-        weth.approve(address(engine), 2 ether);
-        engine.depositCollateralAndMintDsc(address(weth), 2 ether, 500e18);
-
-        dsc.approve(address(engine), 500e18);
-        engine.redeemCollateralForDsc(address(weth), 2 ether, 500e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateralAndMintDsc(address(weth), AMOUNT_COLLATERAL, 100 ether);
+        dsc.approve(address(engine), 100 ether);
+        engine.redeemCollateralForDsc(address(weth), AMOUNT_COLLATERAL, 100 ether);
         vm.stopPrank();
 
         require(dsc.balanceOf(user) == 0, "dsc burned");
-        require(weth.balanceOf(user) == 10 ether, "collateral wapas");
+        require(weth.balanceOf(user) == STARTING_ERC20_BALANCE, "collateral back");
     }
 
     function testLiquidation() public {
-        // User: 2 ETH ($4,000) par 500 DSC
         vm.startPrank(user);
-        weth.approve(address(engine), 2 ether);
-        engine.depositCollateralAndMintDsc(address(weth), 2 ether, 500e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateralAndMintDsc(address(weth), AMOUNT_COLLATERAL, 100 ether);
         vm.stopPrank();
 
-        // Liquidator ke paas DSC hona chahiye debt pay karne ke liye
         vm.startPrank(liquidator);
-        weth.approve(address(engine), 5 ether);
-        engine.depositCollateralAndMintDsc(address(weth), 5 ether, 500e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateralAndMintDsc(address(weth), AMOUNT_COLLATERAL, 100 ether);
         vm.stopPrank();
 
-        // ETH gir gaya: $2,000 se $400. User collateral $800, HF = 800 x 50% / 500 = 0.8
-        engine.setPrice(address(weth), 400e18);
-        require(engine.getHealthFactor(user) == 0.8e18, "hf 0.8 liquidatable");
+        ethUsdPriceFeed.updateAnswer(18e8);
+        require(engine.getHealthFactor(user) == 0.9 ether, "health factor 0.9");
 
-        // Liquidator 200 DSC debt pay karta hai, badle mein $220 ka ETH = 0.55 ETH
+        weth.mint(liquidator, AMOUNT_COLLATERAL);
         vm.startPrank(liquidator);
-        dsc.approve(address(engine), 200e18);
-        engine.liquidate(address(weth), user, 200e18);
+        weth.approve(address(engine), AMOUNT_COLLATERAL);
+        engine.depositCollateral(address(weth), AMOUNT_COLLATERAL);
+        dsc.approve(address(engine), 100 ether);
+        uint256 liquidatorWethBefore = weth.balanceOf(liquidator);
+        engine.liquidate(address(weth), user, 100 ether);
         vm.stopPrank();
 
-        require(engine.getCollateralBalanceOfUser(user, address(weth)) == 1.45 ether, "user collateral bacha");
-        (uint256 debtLeft, ) = engine.getAccountInformation(user);
-        require(debtLeft == 300e18, "debt 300 bacha");
+        uint256 debtToCover = 100 ether;
+        uint256 tokenAmount = (debtToCover * 1e18) / (18e8 * 1e10);
+        uint256 expectedBonus = tokenAmount + (tokenAmount * 10 / 100);
+        require(weth.balanceOf(liquidator) == liquidatorWethBefore + expectedBonus, "liquidator bonus");
     }
 }

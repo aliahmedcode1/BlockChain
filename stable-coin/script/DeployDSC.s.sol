@@ -3,28 +3,31 @@ pragma solidity ^0.8.20;
 
 import {DecentralizedStableCoin} from "../src/DecentralizedStableCoin.sol";
 import {DSCEngine} from "../src/DSCEngine.sol";
-import {MockERC20} from "../test/mocks/MockERC20.sol";
-import {MockV3Aggregator} from "../test/mocks/MockV3Aggregator.sol";
+import {HelperConfig} from "./HelperConfig.s.sol";
+
+interface VmScript {
+    function startBroadcast() external;
+    function stopBroadcast() external;
+}
 
 contract DeployDSC {
-    function run()
-        external
-        returns (DecentralizedStableCoin dsc, DSCEngine engine, MockERC20 weth, MockERC20 wbtc)
-    {
-        MockV3Aggregator ethUsdPriceFeed = new MockV3Aggregator(8, 2000e8);
-        MockV3Aggregator btcUsdPriceFeed = new MockV3Aggregator(8, 1000e8);
-        weth = new MockERC20("Wrapped Ether", "WETH");
-        wbtc = new MockERC20("Wrapped Bitcoin", "WBTC");
+    VmScript constant vm = VmScript(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
-        address[] memory tokenAddresses = new address[](2);
-        address[] memory priceFeedAddresses = new address[](2);
-        tokenAddresses[0] = address(weth);
-        tokenAddresses[1] = address(wbtc);
-        priceFeedAddresses[0] = address(ethUsdPriceFeed);
-        priceFeedAddresses[1] = address(btcUsdPriceFeed);
+    address[] public tokenAddresses;
+    address[] public priceFeedAddresses;
 
-        dsc = new DecentralizedStableCoin();
-        engine = new DSCEngine(tokenAddresses, priceFeedAddresses, address(dsc));
+    function run() external returns (DecentralizedStableCoin, DSCEngine, HelperConfig) {
+        HelperConfig helperConfig = new HelperConfig();
+        (address wethUsdPriceFeed, address wbtcUsdPriceFeed, address weth, address wbtc) =
+            helperConfig.activeNetworkConfig();
+        tokenAddresses = [weth, wbtc];
+        priceFeedAddresses = [wethUsdPriceFeed, wbtcUsdPriceFeed];
+
+        vm.startBroadcast();
+        DecentralizedStableCoin dsc = new DecentralizedStableCoin();
+        DSCEngine engine = new DSCEngine(tokenAddresses, priceFeedAddresses, address(dsc));
         dsc.transferOwnership(address(engine));
+        vm.stopBroadcast();
+        return (dsc, engine, helperConfig);
     }
 }
